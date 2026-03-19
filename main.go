@@ -85,6 +85,7 @@ func runDetector(ring *shm.RingBuffer, threshold float64, cooldown time.Duration
 	start := time.Now()
 
 	var peakAmplitude float64
+	var totalSamplesReceived int64
 	if debug {
 		// Print the rolling peak amplitude every 2 seconds so the user can calibrate.
 		go func() {
@@ -94,12 +95,15 @@ func runDetector(ring *shm.RingBuffer, threshold float64, cooldown time.Duration
 				mu.Lock()
 				peak := peakAmplitude
 				peakAmplitude = 0
+				n := totalSamplesReceived
+				totalSamplesReceived = 0
 				mu.Unlock()
-				fmt.Printf("[debug] peak amplitude last 2s: %.4f  (threshold: %.2f)\n", peak, threshold)
+				fmt.Printf("[debug] samples/2s: %d  peak amplitude: %.4f  (threshold: %.2f)\n", n, peak, threshold)
 			}
 		}()
 	}
 
+	var debugRawPrinted int
 	for {
 		samples, total := ring.ReadNew(lastTotal, shm.AccelScale)
 		if len(samples) == 0 {
@@ -107,6 +111,18 @@ func runDetector(ring *shm.RingBuffer, threshold float64, cooldown time.Duration
 			continue
 		}
 		lastTotal = total
+
+		if debug {
+			mu.Lock()
+			totalSamplesReceived += int64(len(samples))
+			// Print raw xyz of first few batches to check if data is non-zero.
+			if debugRawPrinted < 5 {
+				debugRawPrinted++
+				s0 := samples[0]
+				fmt.Printf("[debug] raw sample[0]: x=%.6f y=%.6f z=%.6f (batch size %d)\n", s0.X, s0.Y, s0.Z, len(samples))
+			}
+			mu.Unlock()
+		}
 
 		// Assign monotonic timestamps spaced at 1/SampleRate apart,
 		// with the newest sample at now.
