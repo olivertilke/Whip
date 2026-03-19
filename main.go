@@ -37,6 +37,7 @@ const audioSampleRate beep.SampleRate = 44100
 func main() {
 	threshold := flag.Float64("threshold", 0.3, "tap amplitude threshold in g (0.05–0.50)")
 	cooldownMs := flag.Int("cooldown", 750, "minimum milliseconds between whip cracks")
+	debug := flag.Bool("debug", false, "print amplitude values to calibrate threshold")
 	flag.Parse()
 
 	if os.Geteuid() != 0 {
@@ -66,7 +67,7 @@ func main() {
 
 	cooldown := time.Duration(*cooldownMs) * time.Millisecond
 
-	go runDetector(accelRing, *threshold, cooldown)
+	go runDetector(accelRing, *threshold, cooldown, *debug)
 
 	// sensor.Run blocks forever on the main thread, running the CFRunLoop.
 	cfg := sensor.Config{AccelRing: accelRing}
@@ -76,12 +77,28 @@ func main() {
 	}
 }
 
-func runDetector(ring *shm.RingBuffer, threshold float64, cooldown time.Duration) {
+func runDetector(ring *shm.RingBuffer, threshold float64, cooldown time.Duration, debug bool) {
 	d := detector.New()
 	var lastTotal uint64
 	var mu sync.Mutex
 	var lastWhip time.Time
 	start := time.Now()
+
+	var peakAmplitude float64
+	if debug {
+		// Print the rolling peak amplitude every 2 seconds so the user can calibrate.
+		go func() {
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				mu.Lock()
+				peak := peakAmplitude
+				peakAmplitude = 0
+				mu.Unlock()
+				fmt.Printf("[debug] peak amplitude last 2s: %.4f  (threshold: %.2f)\n", peak, threshold)
+			}
+		}()
+	}
 
 	for {
 		samples, total := ring.ReadNew(lastTotal, shm.AccelScale)
@@ -101,11 +118,22 @@ func runDetector(ring *shm.RingBuffer, threshold float64, cooldown time.Duration
 			t := tFirst + float64(i)*dt
 			amplitude := d.Process(s.X, s.Y, s.Z, t)
 
+			if debug {
+				mu.Lock()
+				if amplitude > peakAmplitude {
+					peakAmplitude = amplitude
+				}
+				mu.Unlock()
+			}
+
 			if amplitude >= threshold {
 				mu.Lock()
 				if time.Since(lastWhip) >= cooldown {
 					lastWhip = time.Now()
 					gain := math.Min(amplitude/threshold, 3.0)
+					if debug {
+						fmt.Printf("[debug] TAP detected! amplitude=%.4f → playing whip\n", amplitude)
+					}
 					go crackWhip(gain)
 				}
 				mu.Unlock()
